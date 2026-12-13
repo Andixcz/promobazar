@@ -49,6 +49,8 @@ type MarketplaceFilterFieldsProps = {
   onFiltersChange: (patch: Partial<MarketplaceFilters>) => void;
   onResetFilters?: () => void;
   layout?: "stack" | "sidebar";
+  /** Sidebar v popoveru: vyplní výšku panelu. */
+  fillContainer?: boolean;
 };
 
 function BudgetRange({
@@ -124,6 +126,7 @@ export function MarketplaceFilterFields({
   onFiltersChange,
   onResetFilters,
   layout = "stack",
+  fillContainer = false,
 }: MarketplaceFilterFieldsProps) {
   const activeFacetCount = countActiveMarketplaceFacets(filters);
   const showReset = onResetFilters != null && activeFacetCount > 0;
@@ -229,9 +232,16 @@ export function MarketplaceFilterFields({
   })();
 
   return (
-    <div className="flex min-h-[17rem] max-h-[min(70vh,22rem)]">
+    <div
+      className={cn(
+        "flex min-h-0",
+        fillContainer
+          ? "h-full min-h-0"
+          : "min-h-[17rem] max-h-[min(70vh,22rem)]",
+      )}
+    >
       <nav
-        className="flex w-[7.5rem] shrink-0 flex-col gap-0.5 border-r border-white/[0.09] p-2"
+        className="flex w-[7.75rem] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-white/[0.09] p-2"
         aria-label="Kategorie filtrů"
       >
         {marketplaceFilterSections.map((section) => (
