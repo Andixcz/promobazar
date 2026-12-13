@@ -7,13 +7,38 @@ import {
   applySubscriptionState,
   syncSubscriptionCheckoutSession,
 } from "@/lib/billing/subscription-sync";
-import { markOrderPaid } from "@/lib/orders/lifecycle";
+import { applyPaidCheckoutSession } from "@/lib/orders/lifecycle";
 import { getStripe } from "@/lib/stripe";
+
+function webhookSigningSecrets(): string[] {
+  const fromList = (process.env.STRIPE_WEBHOOK_SECRETS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const primary = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+  const local = process.env.STRIPE_WEBHOOK_SECRET_LOCAL?.trim();
+  return [...new Set([...(primary ? [primary] : []), ...fromList, ...(local ? [local] : [])])];
+}
+
+function constructWebhookEvent(
+  stripe: NonNullable<ReturnType<typeof getStripe>>,
+  payload: string,
+  signature: string,
+): Stripe.Event | null {
+  for (const secret of webhookSigningSecrets()) {
+    try {
+      return stripe.webhooks.constructEvent(payload, signature, secret);
+    } catch {
+      // try next secret (např. CLI whsec vs. Dashboard endpoint)
+    }
+  }
+  return null;
+}
 
 export async function handleStripeWebhook(request: Request) {
   const stripe = getStripe();
-  const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-  if (!stripe || !secret) {
+  const secrets = webhookSigningSecrets();
+  if (!stripe || secrets.length === 0) {
     return NextResponse.json({ error: "Stripe není nastavené." }, { status: 500 });
   }
 
@@ -23,10 +48,13 @@ export async function handleStripeWebhook(request: Request) {
   }
 
   const payload = await request.text();
-  let event: Stripe.Event;
-  try {
-    event = stripe.webhooks.constructEvent(payload, signature, secret);
-  } catch {
+  const event = constructWebhookEvent(stripe, payload, signature);
+  if (!event) {
+    if (process.env.NODE_ENV === "development") {
+      console.error(
+        "[stripe] webhook: neplatný podpis — nastav STRIPE_WEBHOOK_SECRET na whsec_ z `stripe listen`, restartuj dev server",
+      );
+    }
     return NextResponse.json({ error: "Neplatný podpis." }, { status: 400 });
   }
 
@@ -37,20 +65,8 @@ export async function handleStripeWebhook(request: Request) {
     const session = event.data.object as Stripe.Checkout.Session;
     if (session.mode === "subscription") {
       await syncSubscriptionCheckoutSession(session);
-    } else if (session.payment_status === "paid") {
-      const paymentIntent = session.payment_intent;
-      const paymentIntentId =
-        typeof paymentIntent === "string" ? paymentIntent : paymentIntent?.id;
-      const orderId = session.metadata?.orderId || session.client_reference_id;
-      if (orderId && paymentIntentId) {
-        await markOrderPaid({
-          orderId,
-          checkoutSessionId: session.id,
-          paymentIntentId,
-          amountTotal: session.amount_total,
-          currency: session.currency,
-        });
-      }
+    } else {
+      await applyPaidCheckoutSession(session);
     }
   }
 

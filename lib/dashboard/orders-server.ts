@@ -8,7 +8,12 @@ import {
   type MarketplaceOrderStatus,
 } from "@/lib/dashboard/marketplace-order";
 import { db } from "@/lib/db";
-import { creatorPackage, marketplaceOrder, memberProfile } from "@/lib/db/schema";
+import {
+  creatorPackage,
+  marketplaceOrder,
+  memberProfile,
+  type OrderDeliverableAttachment,
+} from "@/lib/db/schema";
 import type { OrderBriefAttachment } from "@/lib/orders/brief-attachments";
 
 export type DashboardOrderListItem = {
@@ -27,11 +32,18 @@ export type DashboardOrderListItem = {
   clientName: string;
   viewerRole: "creator" | "client";
   deliverableUrl: string | null;
+  deliverableNote: string | null;
+  deliverableAttachments: OrderDeliverableAttachment[];
+  revisionNote: string | null;
+  deliveredAt: Date | null;
   acceptBy: Date | null;
   deliveryDueAt: Date | null;
+  extraDayUsed: boolean;
   reviewDueAt: Date | null;
   revisionCount: number;
   revisionsAllowed: number;
+  deliveryDays: number;
+  packageId: string | null;
 };
 
 export type OrderablePackage = {
@@ -179,13 +191,37 @@ async function toListItems(
       clientName: displayName(byId.get(order.clientUserId), "Zákazník"),
       viewerRole: asCreator ? "creator" : "client",
       deliverableUrl: order.deliverableUrl,
+      deliverableNote: order.deliverableNote,
+      deliverableAttachments: order.deliverableAttachments ?? [],
+      revisionNote: order.revisionNote,
+      deliveredAt: order.deliveredAt,
       acceptBy: order.acceptBy,
       deliveryDueAt: order.deliveryDueAt,
+      extraDayUsed: order.extraDayUsed,
       reviewDueAt: order.reviewDueAt,
       revisionCount: order.revisionCount,
       revisionsAllowed: order.revisionsAllowed,
+      deliveryDays: order.deliveryDays,
+      packageId: order.packageId,
     };
   });
+}
+
+export async function getOrderForUser(
+  orderId: string,
+  userId: string,
+): Promise<DashboardOrderListItem | null> {
+  const [order] = await db
+    .select()
+    .from(marketplaceOrder)
+    .where(eq(marketplaceOrder.id, orderId))
+    .limit(1);
+  if (!order) return null;
+  if (order.creatorUserId !== userId && order.clientUserId !== userId) {
+    return null;
+  }
+  const [item] = await toListItems([order], userId);
+  return item ?? null;
 }
 
 export async function getOrderStatsForUser(

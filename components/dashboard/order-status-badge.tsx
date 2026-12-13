@@ -22,7 +22,7 @@ export function OrderStatusBadge({ status }: { status: MarketplaceOrderStatus })
   return (
     <span
       className={cn(
-        "rounded-sm border px-2.5 py-1 text-xs font-medium whitespace-nowrap",
+        "rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap",
         tone(status),
       )}
     >

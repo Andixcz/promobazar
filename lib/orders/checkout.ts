@@ -64,8 +64,8 @@ async function openCheckout(orderId: string): Promise<CheckoutResult> {
   const session = await stripe.checkout.sessions.create({
     mode: "payment",
     client_reference_id: order.id,
-    success_url: `${origin}/dashboard/objednavky?platba=ok`,
-    cancel_url: `${origin}/dashboard/objednavky?platba=zruseno`,
+    success_url: `${origin}/dashboard/objednavky/${order.id}?platba=ok&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${origin}/dashboard/objednavky/${order.id}?platba=zruseno`,
     metadata: { orderId: order.id },
     integration_identifier: integrationIdentifier(),
     line_items: [

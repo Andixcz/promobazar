@@ -5,8 +5,10 @@ import { and, eq, inArray, lt } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   marketplaceOrder,
+  marketplaceOrderMessage,
   memberProfile,
   type MarketplaceOrderStatus,
+  type OrderDeliverableAttachment,
 } from "@/lib/db/schema";
 import {
   ACCEPT_WINDOW_MS,
@@ -76,6 +78,29 @@ async function chargeIdFor(order: OrderRow) {
   return charge;
 }
 
+function paymentIntentIdFrom(session: Stripe.Checkout.Session): string | null {
+  const paymentIntent = session.payment_intent;
+  return typeof paymentIntent === "string"
+    ? paymentIntent
+    : (paymentIntent?.id ?? null);
+}
+
+/** Webhook i návrat z Checkout (dřív než dorazí webhook). */
+export async function applyPaidCheckoutSession(session: Stripe.Checkout.Session) {
+  if (session.mode === "subscription") return;
+  if (session.payment_status !== "paid") return;
+  const paymentIntentId = paymentIntentIdFrom(session);
+  const orderId = session.metadata?.orderId || session.client_reference_id;
+  if (!orderId || !paymentIntentId) return;
+  await markOrderPaid({
+    orderId,
+    checkoutSessionId: session.id,
+    paymentIntentId,
+    amountTotal: session.amount_total,
+    currency: session.currency,
+  });
+}
+
 export async function markOrderPaid(input: {
   orderId: string;
   checkoutSessionId: string;
@@ -111,6 +136,57 @@ export async function markOrderPaid(input: {
   });
   if (!updated) return;
   await notifyCreatorPaid(updated.creatorUserId, updated.title);
+}
+
+/** Po návratu z platební brány — doplnění webhooku (lokálně často chybí forward). */
+export async function refreshClientOrdersFromStripe(
+  clientUserId: string,
+  checkoutSessionId?: string | null,
+) {
+  const stripe = getStripe();
+  if (!stripe) return;
+
+  const trySession = async (session: Stripe.Checkout.Session) => {
+    const orderId = session.metadata?.orderId || session.client_reference_id;
+    if (!orderId) return;
+    const order = await loadOrder(orderId);
+    if (!order || order.clientUserId !== clientUserId) return;
+    await applyPaidCheckoutSession(session);
+  };
+
+  const sessionId = checkoutSessionId?.trim();
+  if (sessionId) {
+    try {
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
+      await trySession(session);
+      return;
+    } catch {
+      // ponytail: invalid session id or Stripe blip — fall back to DB sessions
+    }
+  }
+
+  const pending = await db
+    .select({
+      stripeCheckoutSessionId: marketplaceOrder.stripeCheckoutSessionId,
+    })
+    .from(marketplaceOrder)
+    .where(
+      and(
+        eq(marketplaceOrder.clientUserId, clientUserId),
+        eq(marketplaceOrder.status, "pending_payment"),
+      ),
+    );
+
+  for (const row of pending) {
+    const id = row.stripeCheckoutSessionId?.trim();
+    if (!id) continue;
+    try {
+      const session = await stripe.checkout.sessions.retrieve(id);
+      await trySession(session);
+    } catch {
+      // skip single failed retrieve
+    }
+  }
 }
 
 export async function refundOrder(orderId: string, actorUserId?: string) {
@@ -167,22 +243,66 @@ export async function acceptOrder(orderId: string, actorUserId: string) {
   return { ok: true as const };
 }
 
+function isValidDeliverableAttachment(
+  item: OrderDeliverableAttachment,
+  userId: string,
+  orderId: string,
+): boolean {
+  const encodedPrefix = `/api/storage/uploads/${encodeURIComponent(userId)}/order-delivery/${encodeURIComponent(orderId)}/`;
+  const rawPrefix = `/api/storage/uploads/${userId}/order-delivery/${orderId}/`;
+  return (
+    typeof item.url === "string" &&
+    (item.url.startsWith(encodedPrefix) || item.url.startsWith(rawPrefix)) &&
+    !item.url.includes("..") &&
+    typeof item.name === "string" &&
+    item.name.trim().length > 0 &&
+    typeof item.size === "number" &&
+    item.size > 0 &&
+    typeof item.contentType === "string"
+  );
+}
+
 export async function deliverOrder(
   orderId: string,
   actorUserId: string,
   deliverableUrl: string,
+  note?: string,
+  attachments: OrderDeliverableAttachment[] = [],
 ) {
-  const url = deliverableUrl.trim();
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return fail("Zadej platný odkaz.");
+  const trimmedUrl = deliverableUrl.trim();
+  let cleanUrl: string | null = null;
+  if (trimmedUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmedUrl);
+    } catch {
+      return fail("Zadej platný odkaz.");
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return fail("Odkaz musí být na http nebo https.");
+    }
+    if (trimmedUrl.length > 2000) return fail("Odkaz je příliš dlouhý.");
+    cleanUrl = trimmedUrl;
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return fail("Odkaz musí být na http nebo https.");
+
+  if (attachments.length > 10) {
+    return fail("K jednomu odevzdání můžeš přiložit nejvýš 10 souborů.");
   }
-  if (url.length > 2000) return fail("Odkaz je příliš dlouhý.");
+  const cleanAttachments = attachments.filter((item) =>
+    isValidDeliverableAttachment(item, actorUserId, orderId),
+  );
+  if (cleanAttachments.length !== attachments.length) {
+    return fail("Některá z příloh má neplatný odkaz.");
+  }
+
+  if (!cleanUrl && cleanAttachments.length === 0) {
+    return fail("Nahraj alespoň jeden soubor nebo zadej odkaz na výstup.");
+  }
+
+  const cleanNote = note?.trim() || null;
+  if (cleanNote && cleanNote.length > 2500) {
+    return fail("Popis odevzdání může mít nejvýš 2 500 znaků.");
+  }
 
   const order = await loadOrder(orderId);
   if (!order || order.creatorUserId !== actorUserId) {
@@ -196,17 +316,51 @@ export async function deliverOrder(
     ["in_progress", "revision_requested"],
     {
       status: "delivered",
-      deliverableUrl: url,
+      deliverableUrl: cleanUrl,
+      deliverableNote: cleanNote,
+      deliverableAttachments: cleanAttachments,
       deliveredAt: new Date(),
       reviewDueAt: new Date(Date.now() + REVIEW_WINDOW_MS),
     },
   );
   if (!updated) return fail("Stav zakázky se mezitím změnil.");
+
+  const deliveryIndex = updated.revisionCount + 1;
+  const parts: string[] = [`Odevzdán výstup #${deliveryIndex}`];
+  if (cleanUrl) parts.push(cleanUrl);
+  if (cleanAttachments.length > 0) {
+    parts.push(
+      `Soubory (${cleanAttachments.length}): ${cleanAttachments
+        .map((f) => f.name)
+        .join(", ")}`,
+    );
+  }
+  if (cleanNote) parts.push(cleanNote);
+
+  await db.insert(marketplaceOrderMessage).values({
+    id: crypto.randomUUID(),
+    orderId: updated.id,
+    authorUserId: actorUserId,
+    body: parts.join("\n\n"),
+  });
+
   await notifyClientDelivered(updated.clientUserId, updated.title);
   return { ok: true as const };
 }
 
-export async function requestRevision(orderId: string, actorUserId: string) {
+export async function requestRevision(
+  orderId: string,
+  actorUserId: string,
+  feedback?: string,
+) {
+  const cleanFeedback = feedback?.trim() || null;
+  if (!cleanFeedback) {
+    return fail("Napiš, co chceš upravit.");
+  }
+  if (cleanFeedback.length > 2500) {
+    return fail("Požadavek na úpravu může mít nejvýš 2 500 znaků.");
+  }
+
   const order = await loadOrder(orderId);
   if (!order || order.clientUserId !== actorUserId) {
     return fail("Úpravu může žádat jen zákazník.");
@@ -215,12 +369,22 @@ export async function requestRevision(orderId: string, actorUserId: string) {
   if (order.revisionCount >= order.revisionsAllowed) {
     return fail("Úprava už byla vyčerpaná. Výstup můžeš schválit.");
   }
+  const nextCount = order.revisionCount + 1;
   const updated = await transition(order.id, "delivered", {
     status: "revision_requested",
-    revisionCount: order.revisionCount + 1,
+    revisionCount: nextCount,
+    revisionNote: cleanFeedback,
     reviewDueAt: null,
   });
   if (!updated) return fail("Stav zakázky se mezitím změnil.");
+
+  await db.insert(marketplaceOrderMessage).values({
+    id: crypto.randomUUID(),
+    orderId: updated.id,
+    authorUserId: actorUserId,
+    body: `Požadavek na úpravu #${nextCount}:\n\n${cleanFeedback}`,
+  });
+
   return { ok: true as const };
 }
 
@@ -301,6 +465,60 @@ export async function releaseOrder(orderId: string) {
     completedAt: new Date(),
   });
   if (updated) await notifyCreatorPaidOut(updated.creatorUserId, updated.title);
+  return { ok: true as const };
+}
+
+const EXTRA_DAY_MS = 24 * 60 * 60 * 1000;
+
+export async function extendOrderDeliveryByOneDay(
+  orderId: string,
+  actorUserId: string,
+) {
+  const order = await loadOrder(orderId);
+  if (!order || order.creatorUserId !== actorUserId) {
+    return fail("Termín může prodloužit jen tvůrce.");
+  }
+  if (order.status !== "in_progress" && order.status !== "revision_requested") {
+    return fail("Teď nejde termín prodloužit.");
+  }
+  if (order.extraDayUsed) {
+    return fail("Extra den už byl u této zakázky využitý.");
+  }
+  if (!order.deliveryDueAt) {
+    return fail("Zakázka nemá nastavený termín doručení.");
+  }
+
+  const nextDue = new Date(order.deliveryDueAt.getTime() + EXTRA_DAY_MS);
+  const [updated] = await db
+    .update(marketplaceOrder)
+    .set({
+      deliveryDueAt: nextDue,
+      extraDayUsed: true,
+    })
+    .where(
+      and(
+        eq(marketplaceOrder.id, order.id),
+        inArray(marketplaceOrder.status, ["in_progress", "revision_requested"]),
+        eq(marketplaceOrder.extraDayUsed, false),
+      ),
+    )
+    .returning();
+
+  if (!updated) return fail("Extra den už byl u této zakázky využitý.");
+
+  const formattedDue = nextDue.toLocaleString("cs-CZ", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  await db.insert(marketplaceOrderMessage).values({
+    id: crypto.randomUUID(),
+    orderId: updated.id,
+    authorUserId: actorUserId,
+    body: `Termín odevzdání byl prodloužen o 24 hodin (nový termín: ${formattedDue}).`,
+  });
+
   return { ok: true as const };
 }
 

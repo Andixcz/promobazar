@@ -1,9 +1,16 @@
-import { Receipt } from "lucide-react";
+import Link from "next/link";
+import { ChevronRight, Receipt } from "lucide-react";
 
-import { OrderControls } from "@/components/dashboard/order-controls";
-import type { DashboardOrderListItem } from "@/lib/dashboard/orders-server";
 import { OrderStatusBadge } from "@/components/dashboard/order-status-badge";
-import { orderStatusHint } from "@/lib/dashboard/marketplace-order";
+import { UserAvatar } from "@/components/ui/user-avatar";
+import type { DashboardOrderListItem } from "@/lib/dashboard/orders-server";
+import {
+  formatCzk,
+  formatOrderDate,
+  orderDeadlineLine,
+  orderShownAmount,
+} from "@/lib/dashboard/order-view";
+import { dashboardOrderPath } from "@/lib/dashboard-routes";
 import type { MemberRole } from "@/lib/db/schema";
 import {
   emptyState,
@@ -14,59 +21,6 @@ import {
   surface,
 } from "@/lib/ui-surfaces";
 import { cn } from "@/lib/utils";
-
-function formatOrderDate(value: Date) {
-  return value.toLocaleDateString("cs-CZ", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
-
-function formatDeadline(value: Date) {
-  return value.toLocaleString("cs-CZ", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatCzk(amount: number) {
-  return `${amount.toLocaleString("cs-CZ")} Kč`;
-}
-
-function deadlineLine(order: DashboardOrderListItem) {
-  if (order.status === "awaiting_acceptance" && order.acceptBy) {
-    return `Přijetí do ${formatDeadline(order.acceptBy)}`;
-  }
-  if (order.status === "in_progress" && order.deliveryDueAt) {
-    return `Doručit do ${formatDeadline(order.deliveryDueAt)}`;
-  }
-  if (order.status === "delivered" && order.reviewDueAt) {
-    return `Schválit do ${formatDeadline(order.reviewDueAt)}`;
-  }
-  return null;
-}
-
-function shownAmount(order: DashboardOrderListItem) {
-  const paid =
-    order.status !== "pending_payment" &&
-    order.status !== "refunded" &&
-    order.status !== "cancelled";
-  if (order.viewerRole === "creator" && paid) return order.payoutCzk;
-  return order.amountCzk;
-}
-
-function counterpartyLabel(
-  order: DashboardOrderListItem,
-  viewerMemberRole: MemberRole,
-) {
-  if (order.viewerRole === "creator") {
-    return `Zákazník: ${order.clientName}`;
-  }
-  return `Tvůrce: ${order.creatorName}`;
-}
 
 function emptyCopy(role: MemberRole) {
   switch (role) {
@@ -105,6 +59,13 @@ function ordersCountLabel(total: number) {
   return `${total} objednávek`;
 }
 
+function initialsOf(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
 export function OrdersPanel({ orders, total, filtered, memberRole }: OrdersPanelProps) {
   const empty = filtered
     ? {
@@ -112,6 +73,9 @@ export function OrdersPanel({ orders, total, filtered, memberRole }: OrdersPanel
         body: "Zkus jiný výraz nebo zruš filtr stavu.",
       }
     : emptyCopy(memberRole);
+
+  const counterpartyHeader =
+    memberRole === "creator" ? "Zákazník" : "Tvůrce";
 
   return (
     <div className="space-y-0">
@@ -124,70 +88,166 @@ export function OrdersPanel({ orders, total, filtered, memberRole }: OrdersPanel
           <p className={emptyStateSubtitle}>{empty.body}</p>
         </div>
       ) : (
-        <ul className="mt-6 space-y-4">
-          {orders.map((order) => (
-            <li key={order.id} className={cn(surface, "space-y-4 p-5 md:p-6")}>
-              <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                  <div className="min-w-0 space-y-1">
-                    <p className="font-display text-base font-semibold text-white">
-                      {order.title}
-                    </p>
-                    <p className="text-sm text-mist">
-                      {counterpartyLabel(order, memberRole)}
-                    </p>
-                    <p className="text-xs text-mist">
-                      <time dateTime={order.createdAt.toISOString()}>
-                        Objednáno {formatOrderDate(order.createdAt)}
-                      </time>
-                      {deadlineLine(order) ? <> · {deadlineLine(order)}</> : null}
-                    </p>
-                    <p className="text-xs text-zinc-200">
-                      {orderStatusHint(order.status, order.viewerRole)}
-                    </p>
-                    {order.brief ? (
-                      <p className="line-clamp-2 text-sm text-zinc-200">{order.brief}</p>
+        <div className={cn(surface, "mt-6 overflow-hidden")}>
+          <div className="hidden md:block">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="border-b border-white/[0.08] text-[11px] font-medium uppercase tracking-wider text-mist">
+                  <th scope="col" className="px-5 py-3.5 font-medium">
+                    {counterpartyHeader}
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 font-medium">
+                    Balíček
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 font-medium">
+                    Termín
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 text-right font-medium">
+                    Cena
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 text-right font-medium">
+                    Stav
+                  </th>
+                  <th scope="col" className="w-12 py-3.5 pr-5 pl-2">
+                    <span className="sr-only">Detail</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.06] text-sm">
+                {orders.map((order) => {
+                  const href = dashboardOrderPath(order.id);
+                  const counterpartyName =
+                    order.viewerRole === "creator"
+                      ? order.clientName
+                      : order.creatorName;
+                  const deadline = orderDeadlineLine(order);
+                  const amount = orderShownAmount(order);
+                  const showNet =
+                    order.viewerRole === "creator" && amount !== order.amountCzk;
+
+                  return (
+                    <tr
+                      key={order.id}
+                      className="group transition-colors hover:bg-white/[0.025]"
+                    >
+                      <td className="px-5 py-4">
+                        <Link
+                          href={href}
+                          className="inline-flex max-w-[13rem] items-center gap-3 text-zinc-200 hover:text-white"
+                        >
+                          <UserAvatar
+                            initials={initialsOf(counterpartyName)}
+                            className="size-8 bg-none bg-white/[0.08] text-[11px] text-white"
+                            aria-hidden
+                          />
+                          <span className="truncate font-medium">
+                            {counterpartyName}
+                          </span>
+                        </Link>
+                      </td>
+                      <td className="px-4 py-4">
+                        <Link
+                          href={href}
+                          className="block max-w-[18rem] truncate font-display font-semibold text-white transition-colors hover:text-cyan"
+                        >
+                          {order.title}
+                        </Link>
+                        <time
+                          dateTime={order.createdAt.toISOString()}
+                          className="mt-0.5 block text-xs text-mist"
+                        >
+                          Objednáno {formatOrderDate(order.createdAt)}
+                        </time>
+                      </td>
+                      <td className="px-4 py-4 whitespace-nowrap text-xs">
+                        {deadline ? (
+                          <span className="font-medium text-cyan">
+                            {deadline}
+                          </span>
+                        ) : (
+                          <span className="text-mist">
+                            {formatOrderDate(order.createdAt)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-4 text-right whitespace-nowrap">
+                        <span className="font-display font-semibold tabular-nums text-white">
+                          {formatCzk(amount)}
+                        </span>
+                        {showNet ? (
+                          <span className="block text-[11px] text-mist">
+                            po provizi
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-4 text-right whitespace-nowrap">
+                        <OrderStatusBadge status={order.status} />
+                      </td>
+                      <td className="py-4 pr-5 pl-2 text-right whitespace-nowrap">
+                        <Link
+                          href={href}
+                          aria-label={`Otevřít zakázku ${order.title}`}
+                          className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-mist transition-colors hover:border-transparent hover:bg-cyan hover:text-void group-hover:border-transparent group-hover:bg-cyan group-hover:text-void"
+                        >
+                          <ChevronRight className="size-4" aria-hidden />
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <ul className="divide-y divide-white/[0.06] md:hidden">
+            {orders.map((order) => {
+              const href = dashboardOrderPath(order.id);
+              const counterpartyName =
+                order.viewerRole === "creator"
+                  ? order.clientName
+                  : order.creatorName;
+              const deadline = orderDeadlineLine(order);
+              const amount = orderShownAmount(order);
+
+              return (
+                <li key={order.id}>
+                  <Link
+                    href={href}
+                    className="block space-y-2.5 px-4 py-4 transition-colors hover:bg-white/[0.025]"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere] font-display text-sm font-semibold text-white">
+                        {order.title}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <OrderStatusBadge status={order.status} />
+                        <ChevronRight className="size-4 text-mist" aria-hidden />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <span className="inline-flex min-w-0 items-center gap-2 text-mist">
+                        <UserAvatar
+                          initials={initialsOf(counterpartyName)}
+                          className="size-6 bg-none bg-white/[0.08] text-[10px] text-white"
+                          aria-hidden
+                        />
+                        <span className="truncate text-zinc-200">
+                          {counterpartyName}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-display text-sm font-semibold tabular-nums text-white">
+                        {formatCzk(amount)}
+                      </span>
+                    </div>
+                    {deadline ? (
+                      <p className="text-xs font-medium text-cyan">{deadline}</p>
                     ) : null}
-                    {order.briefAttachments.length > 0 ? (
-                      <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
-                        {order.briefAttachments.map((file) => (
-                          <li key={file.url}>
-                            <a
-                              href={file.url}
-                              className="text-sm text-cyan underline-offset-2 hover:underline"
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {file.name}
-                            </a>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {order.deliverableUrl && order.status !== "in_progress" ? (
-                      <a
-                        href={order.deliverableUrl}
-                        className="text-sm text-cyan underline-offset-2 hover:underline"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Výstup
-                      </a>
-                    ) : null}
-                  </div>
-                  <div className="flex shrink-0 flex-col items-start gap-1 md:items-end">
-                    <OrderStatusBadge status={order.status} />
-                    <span className="text-sm font-semibold tabular-nums text-white">
-                      {formatCzk(shownAmount(order))}
-                    </span>
-                    {order.viewerRole === "creator" && shownAmount(order) !== order.amountCzk ? (
-                      <span className="text-xs text-mist">po provizi</span>
-                    ) : null}
-                  </div>
-                </div>
-                <OrderControls order={order} />
-              </li>
-            ))}
-        </ul>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
     </div>
   );

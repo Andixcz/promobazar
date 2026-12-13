@@ -15,6 +15,7 @@ import { marketplaceOrderStatusValues } from "@/lib/db/schema";
 import type { MarketplaceOrderStatus } from "@/lib/dashboard/marketplace-order";
 import { dashboardPath } from "@/lib/dashboard-routes";
 import { requireDashboard } from "@/lib/dashboard/require-dashboard";
+import { refreshClientOrdersFromStripe } from "@/lib/orders/lifecycle";
 
 export const metadata: Metadata = {
   title: "Objednávky",
@@ -23,10 +24,20 @@ export const metadata: Metadata = {
 export default async function DashboardOrdersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ platba?: string; q?: string; stav?: string; strana?: string }>;
+  searchParams: Promise<{
+    platba?: string;
+    session_id?: string;
+    q?: string;
+    stav?: string;
+    strana?: string;
+  }>;
 }) {
-  const { profile } = await requireDashboard(dashboardPath("objednavky"));
-  const { platba, q, stav, strana } = await searchParams;
+  const { profile, session } = await requireDashboard(dashboardPath("objednavky"));
+  const { platba, session_id, q, stav, strana } = await searchParams;
+
+  if (profile.role !== "creator") {
+    await refreshClientOrdersFromStripe(session.user.id, session_id);
+  }
   const query = (q ?? "").trim().slice(0, 100);
   const status = (marketplaceOrderStatusValues as readonly string[]).includes(stav ?? "")
     ? (stav as MarketplaceOrderStatus)

@@ -18,7 +18,7 @@ export function DashboardShell({
     <div className="space-y-6 md:space-y-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-white md:text-3xl">
+          <h1 className="font-display text-2xl font-bold tracking-tight break-words text-white md:text-3xl">
             {title}
           </h1>
           {description ? (

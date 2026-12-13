@@ -1,5 +1,5 @@
 /**
- * Alias pro Stripe CLI (`stripe listen --forward-to localhost:3000/webhook`).
+ * Alias pro Stripe CLI (viz `.env.example` — STRIPE_WEBHOOK_SECRET z výstupu listen).
  * Produkční endpoint zůstává `/api/stripe/webhook`.
  */
 import { handleStripeWebhook } from "@/lib/stripe/webhook-handler";

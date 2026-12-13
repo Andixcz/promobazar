@@ -21,4 +21,8 @@ export function dashboardPath(section?: DashboardSection): string {
   return `${DASHBOARD_HOME_PATH}/${section}`;
 }
 
+export function dashboardOrderPath(orderId: string): string {
+  return `${dashboardPath("objednavky")}/${orderId}`;
+}
+
 export const DASHBOARD_HOME_PATH = "/dashboard";
