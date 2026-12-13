@@ -1,5 +1,6 @@
 import { relations } from "drizzle-orm";
 import {
+  boolean,
   index,
   integer,
   jsonb,
@@ -7,6 +8,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  varchar,
 } from "drizzle-orm/pg-core";
 
 import type { CreatorPlatformId } from "@/lib/dashboard/creator-platform";
@@ -167,6 +169,13 @@ export type MarketplaceOrderStatus =
   (typeof marketplaceOrderStatusValues)[number];
 
 /** Objednávka balíčku / spolupráce mezi zákazníkem (značka nebo nakupující) a tvůrcem. */
+export type OrderDeliverableAttachment = {
+  url: string;
+  name: string;
+  size: number;
+  contentType: string;
+};
+
 export const marketplaceOrder = pgTable(
   "marketplace_order",
   {
@@ -190,6 +199,12 @@ export const marketplaceOrder = pgTable(
     revisionsAllowed: integer("revisions_allowed").default(1).notNull(),
     revisionCount: integer("revision_count").default(0).notNull(),
     deliverableUrl: text("deliverable_url"),
+    deliverableNote: text("deliverable_note"),
+    deliverableAttachments: jsonb("deliverable_attachments")
+      .$type<OrderDeliverableAttachment[]>()
+      .default([])
+      .notNull(),
+    revisionNote: text("revision_note"),
     status: text("status")
       .notNull()
       .default("pending_payment")
@@ -206,6 +221,7 @@ export const marketplaceOrder = pgTable(
     stripeTransferId: text("stripe_transfer_id"),
     acceptBy: timestamp("accept_by"),
     deliveryDueAt: timestamp("delivery_due_at"),
+    extraDayUsed: boolean("extra_day_used").default(false).notNull(),
     reviewDueAt: timestamp("review_due_at"),
     acceptedAt: timestamp("accepted_at"),
     deliveredAt: timestamp("delivered_at"),
@@ -223,6 +239,29 @@ export const marketplaceOrder = pgTable(
   ],
 );
 
+/** Zpráva v chatu zakázky. Čte a píše jen tvůrce nebo zákazník dané objednávky. */
+export const marketplaceOrderMessage = pgTable(
+  "marketplace_order_message",
+  {
+    id: text("id").primaryKey(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => marketplaceOrder.id, { onDelete: "cascade" }),
+    authorUserId: text("author_user_id")
+      .notNull()
+      .references(() => memberProfile.userId, { onDelete: "cascade" }),
+    body: varchar("body", { length: 5000 }).notNull(),
+    imageUrl: text("image_url"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("marketplace_order_message_order_created_idx").on(
+      table.orderId,
+      table.createdAt,
+    ),
+  ],
+);
+
 export const memberProfileRelations = relations(memberProfile, ({ one, many }) => ({
   user: one(user, { fields: [memberProfile.userId], references: [user.id] }),
   platformLinks: many(creatorPlatformLink),
@@ -230,6 +269,7 @@ export const memberProfileRelations = relations(memberProfile, ({ one, many }) =
   jobPosts: many(brandJobPost),
   ordersAsCreator: many(marketplaceOrder, { relationName: "orderCreator" }),
   ordersAsClient: many(marketplaceOrder, { relationName: "orderClient" }),
+  orderMessages: many(marketplaceOrderMessage),
 }));
 
 export const creatorPlatformLinkRelations = relations(
@@ -258,7 +298,7 @@ export const brandJobPostRelations = relations(brandJobPost, ({ one }) => ({
 
 export const marketplaceOrderRelations = relations(
   marketplaceOrder,
-  ({ one }) => ({
+  ({ one, many }) => ({
     creator: one(memberProfile, {
       fields: [marketplaceOrder.creatorUserId],
       references: [memberProfile.userId],
@@ -276,6 +316,21 @@ export const marketplaceOrderRelations = relations(
     jobPost: one(brandJobPost, {
       fields: [marketplaceOrder.jobPostId],
       references: [brandJobPost.id],
+    }),
+    messages: many(marketplaceOrderMessage),
+  }),
+);
+
+export const marketplaceOrderMessageRelations = relations(
+  marketplaceOrderMessage,
+  ({ one }) => ({
+    order: one(marketplaceOrder, {
+      fields: [marketplaceOrderMessage.orderId],
+      references: [marketplaceOrder.id],
+    }),
+    author: one(memberProfile, {
+      fields: [marketplaceOrderMessage.authorUserId],
+      references: [memberProfile.userId],
     }),
   }),
 );

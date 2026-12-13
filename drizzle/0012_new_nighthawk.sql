@@ -1,0 +1,1 @@
+ALTER TABLE "marketplace_order" ADD COLUMN "extra_day_used" boolean DEFAULT false NOT NULL;

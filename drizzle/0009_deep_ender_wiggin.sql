@@ -1,0 +1,1 @@
+ALTER TABLE "marketplace_order_message" ADD COLUMN "image_url" text;

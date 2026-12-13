@@ -57,6 +57,41 @@
       "when": 1794153231413,
       "tag": "0007_sparkling_betty_ross",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797155309046,
+      "tag": "0008_order_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797156881871,
+      "tag": "0009_deep_ender_wiggin",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797157507602,
+      "tag": "0010_naive_ultragirl",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797157682963,
+      "tag": "0011_curvy_iron_monger",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797158945350,
+      "tag": "0012_new_nighthawk",
+      "breakpoints": true
     }
   ]
 }

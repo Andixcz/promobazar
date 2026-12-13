@@ -1,0 +1,1 @@
+ALTER TABLE "marketplace_order" ADD COLUMN "deliverable_attachments" jsonb DEFAULT '[]'::jsonb NOT NULL;
